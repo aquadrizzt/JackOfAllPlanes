@@ -1,6 +1,6 @@
 BACKUP ~weidu_external/backup/JackOfAllPlanes~
 SUPPORT ~https://github.com/aquadrizzt/~
-VERSION ~0.01~
+VERSION ~0.07~
 
 
 LANGUAGE ~English~
@@ -14,19 +14,6 @@ BEGIN @0
 REQUIRE_PREDICATE GAME_IS ~pstee~ @1
 
 INCLUDE ~JackOfAllPlanes/pst_functions.tph~ 
-
-
-// Changes the UI to facilitate a F/M/T main character
-// Sets TNO's initial class to F/M/T 
-// Changes the Special Ability bar to not be the hard-coded one 
-// Allows access to thief skills via a pop-up from the dialog button 
-// Potential improvements: only getting the thief skill icons rather than the entire thief hot bar 
-COPY_EXISTING ~ui.menu~ ~override~ 
-    REPLACE_TEXTUALLY ~createCharScreen:OnClassSelectButtonClick(2)~ ~createCharScreen:OnClassSelectButtonClick(10)~
-    REPLACE_TEXTUALLY ~showContextMenu(const.ACTIONBAR_STATE_SPECIAL_ABILITES)~ ~showContextMenu(106)~
-    REPLACE_TEXTUALLY ~clickable lua "pst:SpecialAbilitiesContextClickable() and fullActionbarClickable()"~ ~clickable lua "fullActionbarClickable()"~
-    REPLACE_TEXTUALLY ~Infinity_PopMenu('WORLD_CONTEXT_BAR')[%TAB%%LNL%%MNL%%WNL%]+if(game:GetIconIndex() == 18 and game:GetState() == 2) then[%TAB%%LNL%%MNL%%WNL%]+game:SetState(0)[%TAB%%LNL%%MNL%%WNL%]+game:SetIconIndex(0)[%TAB%%LNL%%MNL%%WNL%]+else[%TAB%%LNL%%MNL%%WNL%]+game:SetState(2)[%TAB%%LNL%%MNL%%WNL%]+game:SetIconIndex(18)[%TAB%%LNL%%MNL%%WNL%]+end~ ~actionbarResetState()
-            showContextMenu(4)~
 
 
 APPEND_COL ~THIEFSCL.2da~ ~$ $ FIGHTER_MAGE_THIEF 100 100 100 100 100 100 100 0~
@@ -43,6 +30,530 @@ OUTER_SET lower = RESOLVE_STR_REF(@101)
 OUTER_SET mixed = RESOLVE_STR_REF(@102)
 APPEND ~CLASTEXT.2da~ ~FIGHTER_MAGE_THIEF   10 16384 %lower% 0 %mixed% 0 0 0~  
     UNLESS "[ %TAB%%WNL%]+FIGHTER_MAGE_THIEF[ %TAB%%WNL%]+"  
+
+// 修改界面，让无名氏可以作为战士/法师/盗贼三职业
+// 只对三职业角色生效，其他角色的特殊能力按钮和原版完全一样
+// 特殊能力按钮：点开就是三个盗贼技能，后面接着原有的特殊能力，不用翻页
+// 对话按钮不再改动，保持原版功能
+// 读出三职业的职业名称，界面靠它认出当前角色是不是三职业
+OUTER_SET joap_lower = 0 - 1
+OUTER_SET joap_mixed = 0 - 1
+OUTER_SET joap_f = 0 - 1
+OUTER_SET joap_m = 0 - 1
+OUTER_SET joap_t = 0 - 1
+COPY_EXISTING ~clastext.2da~ ~override~
+    COUNT_2DA_ROWS 6 joap_rows
+    FOR (joap_i = 0; joap_i < joap_rows; ++joap_i) BEGIN
+        READ_2DA_ENTRY joap_i 0 6 joap_name
+        PATCH_IF (~%joap_name%~ STRING_EQUAL_CASE ~FIGHTER_MAGE_THIEF~) BEGIN
+            READ_2DA_ENTRY joap_i 3 6 joap_lower
+            READ_2DA_ENTRY joap_i 5 6 joap_mixed
+        END
+        PATCH_IF (~%joap_name%~ STRING_EQUAL_CASE ~FIGHTER~) BEGIN READ_2DA_ENTRY joap_i 5 6 joap_f END
+        PATCH_IF (~%joap_name%~ STRING_EQUAL_CASE ~MAGE~) BEGIN READ_2DA_ENTRY joap_i 5 6 joap_m END
+        PATCH_IF (~%joap_name%~ STRING_EQUAL_CASE ~THIEF~) BEGIN READ_2DA_ENTRY joap_i 5 6 joap_t END
+    END
+    BUT_ONLY
+ACTION_IF (joap_lower < 0) OR (joap_mixed < 0) BEGIN
+    FAIL ~JackOfAllPlanes: FIGHTER_MAGE_THIEF not found in clastext.2da~
+END
+
+// 准备三个盗贼技能的图标：优先用异域自己的，没有就从动作栏图标里取，都没有就显示文字
+OUTER_SPRINT joap_name3 ~Find Traps~
+ACTION_IF ~%LANGUAGE%~ STRING_EQUAL_CASE ~schinese~ BEGIN OUTER_SPRINT joap_name3 ~侦测陷阱~ END
+OUTER_SPRINT joap_face3 ~text lua "joapThiefTip(3)"
+        text style 'normal'
+        text point 12
+        text align center center~
+OUTER_SPRINT joap_src ~~
+OUTER_SET joap_frame = 0
+ACTION_IF FILE_EXISTS_IN_GAME ~sp085.bam~ BEGIN
+    OUTER_SPRINT joap_src ~sp085~
+END ELSE ACTION_IF FILE_EXISTS_IN_GAME ~guibtact.bam~ BEGIN
+    OUTER_SPRINT joap_src ~guibtact~
+    OUTER_SET joap_frame = 34
+END
+ACTION_IF NOT ~%joap_src%~ STRING_EQUAL ~~ BEGIN
+    OUTER_SET joap_ok = 0
+    COPY_EXISTING ~%joap_src%.bam~ ~override/joapic3.bam~
+        READ_ASCII 0 joap_sig (4)
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAMC~) BEGIN
+            READ_LONG 8 joap_size
+            DECOMPRESS_REPLACE_FILE 12 (%SOURCE_SIZE% - 12) joap_size
+        END
+        READ_ASCII 0 joap_sig (8)
+        SET joap_n = 0
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V1  ~) BEGIN
+            READ_SHORT 8 joap_n
+            READ_LONG 0xc joap_off
+        END
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V2  ~) BEGIN
+            READ_LONG 8 joap_n
+            READ_LONG 0x14 joap_off
+        END
+        PATCH_IF (joap_n > joap_frame) BEGIN
+            READ_LONG (joap_off + joap_frame * 12) joap_a
+            READ_LONG (joap_off + joap_frame * 12 + 4) joap_b
+            READ_LONG (joap_off + joap_frame * 12 + 8) joap_c
+            FOR (joap_i = 0; joap_i < joap_n; ++joap_i) BEGIN
+                WRITE_LONG (joap_off + joap_i * 12) joap_a
+                WRITE_LONG (joap_off + joap_i * 12 + 4) joap_b
+                WRITE_LONG (joap_off + joap_i * 12 + 8) joap_c
+            END
+            SET joap_ok = 1
+        END
+    ACTION_IF joap_ok BEGIN
+        OUTER_SPRINT joap_face3 ~icon lua "'joapic3'"~
+    END
+END
+PRINT ~JackOfAllPlanes icon 3: %joap_src% %joap_frame%~
+OUTER_SPRINT joap_name4 ~Thieving~
+ACTION_IF ~%LANGUAGE%~ STRING_EQUAL_CASE ~schinese~ BEGIN OUTER_SPRINT joap_name4 ~使用盗贼技能~ END
+OUTER_SPRINT joap_face4 ~text lua "joapThiefTip(4)"
+        text style 'normal'
+        text point 12
+        text align center center~
+OUTER_SPRINT joap_src ~~
+OUTER_SET joap_frame = 0
+ACTION_IF FILE_EXISTS_IN_GAME ~sp087.bam~ BEGIN
+    OUTER_SPRINT joap_src ~sp087~
+END ELSE ACTION_IF FILE_EXISTS_IN_GAME ~guibtact.bam~ BEGIN
+    OUTER_SPRINT joap_src ~guibtact~
+    OUTER_SET joap_frame = 26
+END
+ACTION_IF NOT ~%joap_src%~ STRING_EQUAL ~~ BEGIN
+    OUTER_SET joap_ok = 0
+    COPY_EXISTING ~%joap_src%.bam~ ~override/joapic4.bam~
+        READ_ASCII 0 joap_sig (4)
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAMC~) BEGIN
+            READ_LONG 8 joap_size
+            DECOMPRESS_REPLACE_FILE 12 (%SOURCE_SIZE% - 12) joap_size
+        END
+        READ_ASCII 0 joap_sig (8)
+        SET joap_n = 0
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V1  ~) BEGIN
+            READ_SHORT 8 joap_n
+            READ_LONG 0xc joap_off
+        END
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V2  ~) BEGIN
+            READ_LONG 8 joap_n
+            READ_LONG 0x14 joap_off
+        END
+        PATCH_IF (joap_n > joap_frame) BEGIN
+            READ_LONG (joap_off + joap_frame * 12) joap_a
+            READ_LONG (joap_off + joap_frame * 12 + 4) joap_b
+            READ_LONG (joap_off + joap_frame * 12 + 8) joap_c
+            FOR (joap_i = 0; joap_i < joap_n; ++joap_i) BEGIN
+                WRITE_LONG (joap_off + joap_i * 12) joap_a
+                WRITE_LONG (joap_off + joap_i * 12 + 4) joap_b
+                WRITE_LONG (joap_off + joap_i * 12 + 8) joap_c
+            END
+            SET joap_ok = 1
+        END
+    ACTION_IF joap_ok BEGIN
+        OUTER_SPRINT joap_face4 ~icon lua "'joapic4'"~
+    END
+END
+PRINT ~JackOfAllPlanes icon 4: %joap_src% %joap_frame%~
+OUTER_SPRINT joap_name5 ~Stealth~
+ACTION_IF ~%LANGUAGE%~ STRING_EQUAL_CASE ~schinese~ BEGIN OUTER_SPRINT joap_name5 ~进入潜行模式~ END
+OUTER_SPRINT joap_face5 ~text lua "joapThiefTip(5)"
+        text style 'normal'
+        text point 12
+        text align center center~
+OUTER_SPRINT joap_src ~~
+OUTER_SET joap_frame = 0
+ACTION_IF FILE_EXISTS_IN_GAME ~sp086.bam~ BEGIN
+    OUTER_SPRINT joap_src ~sp086~
+END ELSE ACTION_IF FILE_EXISTS_IN_GAME ~guibtact.bam~ BEGIN
+    OUTER_SPRINT joap_src ~guibtact~
+    OUTER_SET joap_frame = 30
+END
+ACTION_IF NOT ~%joap_src%~ STRING_EQUAL ~~ BEGIN
+    OUTER_SET joap_ok = 0
+    COPY_EXISTING ~%joap_src%.bam~ ~override/joapic5.bam~
+        READ_ASCII 0 joap_sig (4)
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAMC~) BEGIN
+            READ_LONG 8 joap_size
+            DECOMPRESS_REPLACE_FILE 12 (%SOURCE_SIZE% - 12) joap_size
+        END
+        READ_ASCII 0 joap_sig (8)
+        SET joap_n = 0
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V1  ~) BEGIN
+            READ_SHORT 8 joap_n
+            READ_LONG 0xc joap_off
+        END
+        PATCH_IF (~%joap_sig%~ STRING_EQUAL ~BAM V2  ~) BEGIN
+            READ_LONG 8 joap_n
+            READ_LONG 0x14 joap_off
+        END
+        PATCH_IF (joap_n > joap_frame) BEGIN
+            READ_LONG (joap_off + joap_frame * 12) joap_a
+            READ_LONG (joap_off + joap_frame * 12 + 4) joap_b
+            READ_LONG (joap_off + joap_frame * 12 + 8) joap_c
+            FOR (joap_i = 0; joap_i < joap_n; ++joap_i) BEGIN
+                WRITE_LONG (joap_off + joap_i * 12) joap_a
+                WRITE_LONG (joap_off + joap_i * 12 + 4) joap_b
+                WRITE_LONG (joap_off + joap_i * 12 + 8) joap_c
+            END
+            SET joap_ok = 1
+        END
+    ACTION_IF joap_ok BEGIN
+        OUTER_SPRINT joap_face5 ~icon lua "'joapic5'"~
+    END
+END
+PRINT ~JackOfAllPlanes icon 5: %joap_src% %joap_frame%~
+
+COPY_EXISTING ~ui.menu~ ~override~
+    // 开局职业
+    REPLACE_TEXTUALLY ~createCharScreen:OnClassSelectButtonClick(2)~ ~createCharScreen:OnClassSelectButtonClick(10)~
+
+    // 先确认界面里有需要改的位置，缺一处就停止安装，不留下半套改动
+    COUNT_REGEXP_INSTANCES ~actionbarResetState()[%TAB%%LNL%%MNL%%WNL% ]+showContextMenu(const\.ACTIONBAR_STATE_SPECIAL_ABILITES)~ joap_c1
+    COUNT_REGEXP_INSTANCES ~enabled "buttonArray:GetButtonEnabled(\([0-9]+\))"~ joap_c2
+    COUNT_REGEXP_INSTANCES ~area 0 0 300 66[%TAB%%LNL%%MNL%%WNL% ]+rectangle 5[%TAB%%LNL%%MNL%%WNL% ]+}~ joap_c3
+    COUNT_REGEXP_INSTANCES ~local buttonCount = buttonArray:GetNumberOccupiedSlots()~ joap_c4
+    COUNT_REGEXP_INSTANCES ~actionBarTooltip = {}~ joap_c5
+    COUNT_REGEXP_INSTANCES ~lastShownContextMenu = state~ joap_c6
+    PATCH_IF (joap_c6 != 1) OR (joap_c1 < 1) OR (joap_c2 != 12) OR (joap_c3 != 1) OR (joap_c4 != 1) OR (joap_c5 != 1) BEGIN
+        PATCH_FAIL ~JackOfAllPlanes: ui.menu not recognised (%joap_c1%/%joap_c2%/%joap_c3%/%joap_c4%/%joap_c5%/%joap_c6%)~
+    END
+
+    // 三职业角色：按钮始终可以点开；其他角色：和原版一样
+    REPLACE_TEXTUALLY ~clickable lua "pst:SpecialAbilitiesContextClickable() and fullActionbarClickable()"~ ~clickable lua "fullActionbarClickable() and joapSpecialClickable()"~
+    REPLACE_TEXTUALLY ~actionbarResetState()[%TAB%%LNL%%MNL%%WNL% ]+showContextMenu(const\.ACTIONBAR_STATE_SPECIAL_ABILITES)~ ~joapSpecialClick()~
+
+    // 按钮高亮也认新的两页
+    REPLACE_TEXTUALLY ~(lastShownContextMenu == const\.ACTIONBAR_STATE_SPECIAL_ABILITES)~ ~(lastShownContextMenu == const.ACTIONBAR_STATE_SPECIAL_ABILITES or lastShownContextMenu == 106 or lastShownContextMenu == 4)~
+
+    // 打开时记下是谁打开的，换角色时好自动关闭
+    REPLACE_TEXTUALLY ~lastShownContextMenu = state~ ~lastShownContextMenu = state
+    joapOwner = joapWho(true)
+    joapMix = joapWantMix
+    joapWantMix = false~
+
+    // 盗贼技能页只留三个技能，不显示"对话"等其他按钮
+    REPLACE_TEXTUALLY ~enabled "buttonArray:GetButtonEnabled(\([0-9]+\))"~ ~enabled "joapPlainPage() and buttonArray:GetButtonEnabled(\1)"~
+    REPLACE_TEXTUALLY ~\(local buttonCount = buttonArray:GetNumberOccupiedSlots()\)~ ~\1
+        if joapThiefPage() then buttonCount = 3 end
+        if joapMixPage() then buttonCount = buttonCount + 3 end~
+    REPLACE_TEXTUALLY ~\(area 0 0 300 66[%TAB%%LNL%%MNL%%WNL% ]+rectangle 5[%TAB%%LNL%%MNL%%WNL% ]+}\)~ ~\1
+    button
+    {
+        area 14 6 52 52
+        actionBar 3
+        enabled "joapThiefPage() and buttonArray:GetButtonEnabled( 3 )"
+        tooltip lua "actionBarTooltip[3]"
+        action "buttonArray:OnLButtonPressed(3)"
+        actionAlt "buttonArray:OnRButtonPressed(3)"
+        bam QUICKSLT
+        frame 0
+    }
+    button
+    {
+        area 70 6 52 52
+        actionBar 4
+        enabled "joapThiefPage() and buttonArray:GetButtonEnabled( 4 )"
+        tooltip lua "actionBarTooltip[4]"
+        action "buttonArray:OnLButtonPressed(4)"
+        actionAlt "buttonArray:OnRButtonPressed(4)"
+        bam QUICKSLT
+        frame 1
+    }
+    button
+    {
+        area 126 6 52 52
+        actionBar 5
+        enabled "joapThiefPage() and buttonArray:GetButtonEnabled( 5 )"
+        tooltip lua "actionBarTooltip[5]"
+        action "buttonArray:OnLButtonPressed(5)"
+        actionAlt "buttonArray:OnRButtonPressed(5)"
+        bam QUICKSLT
+        frame 2
+    }
+    button
+    {
+        area 14 6 52 52
+        bam QUICKSLT
+        frame 0
+        enabled "joapMixPage()"
+        %joap_face3%
+        tooltip lua "joapThiefTip(3)"
+        action "joapThiefPress(3)"
+    }
+    button
+    {
+        area 70 6 52 52
+        bam QUICKSLT
+        frame 1
+        enabled "joapMixPage()"
+        %joap_face4%
+        tooltip lua "joapThiefTip(4)"
+        action "joapThiefPress(4)"
+    }
+    button
+    {
+        area 126 6 52 52
+        bam QUICKSLT
+        frame 2
+        enabled "joapMixPage()"
+        %joap_face5%
+        tooltip lua "joapThiefTip(5)"
+        action "joapThiefPress(5)"
+    }
+    button
+    {
+        area 182 6 52 52
+        actionBar 0
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 0 )"
+        tooltip lua "actionBarTooltip[0]"
+        action "buttonArray:OnLButtonPressed(0)"
+        actionAlt "buttonArray:OnRButtonPressed(0)"
+        bam QUICKSLT
+        frame 0
+    }
+    button
+    {
+        area 238 6 52 52
+        actionBar 1
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 1 )"
+        tooltip lua "actionBarTooltip[1]"
+        action "buttonArray:OnLButtonPressed(1)"
+        actionAlt "buttonArray:OnRButtonPressed(1)"
+        bam QUICKSLT
+        frame 1
+    }
+    button
+    {
+        area 294 6 52 52
+        actionBar 2
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 2 )"
+        tooltip lua "actionBarTooltip[2]"
+        action "buttonArray:OnLButtonPressed(2)"
+        actionAlt "buttonArray:OnRButtonPressed(2)"
+        bam QUICKSLT
+        frame 2
+    }
+    button
+    {
+        area 350 6 52 52
+        actionBar 3
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 3 )"
+        tooltip lua "actionBarTooltip[3]"
+        action "buttonArray:OnLButtonPressed(3)"
+        actionAlt "buttonArray:OnRButtonPressed(3)"
+        bam QUICKSLT
+        frame 3
+    }
+    button
+    {
+        area 406 6 52 52
+        actionBar 4
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 4 )"
+        tooltip lua "actionBarTooltip[4]"
+        action "buttonArray:OnLButtonPressed(4)"
+        actionAlt "buttonArray:OnRButtonPressed(4)"
+        bam QUICKSLT
+        frame 4
+    }
+    button
+    {
+        area 462 6 52 52
+        actionBar 5
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 5 )"
+        tooltip lua "actionBarTooltip[5]"
+        action "buttonArray:OnLButtonPressed(5)"
+        actionAlt "buttonArray:OnRButtonPressed(5)"
+        bam QUICKSLT
+        frame 5
+    }
+    button
+    {
+        area 518 6 52 52
+        actionBar 6
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 6 )"
+        tooltip lua "actionBarTooltip[6]"
+        action "buttonArray:OnLButtonPressed(6)"
+        actionAlt "buttonArray:OnRButtonPressed(6)"
+        bam QUICKSLT
+        frame 0
+    }
+    button
+    {
+        area 574 6 52 52
+        actionBar 7
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 7 )"
+        tooltip lua "actionBarTooltip[7]"
+        action "buttonArray:OnLButtonPressed(7)"
+        actionAlt "buttonArray:OnRButtonPressed(7)"
+        bam QUICKSLT
+        frame 1
+    }
+    button
+    {
+        area 630 6 52 52
+        actionBar 8
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 8 )"
+        tooltip lua "actionBarTooltip[8]"
+        action "buttonArray:OnLButtonPressed(8)"
+        actionAlt "buttonArray:OnRButtonPressed(8)"
+        bam QUICKSLT
+        frame 2
+    }
+    button
+    {
+        area 686 6 52 52
+        actionBar 9
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 9 )"
+        tooltip lua "actionBarTooltip[9]"
+        action "buttonArray:OnLButtonPressed(9)"
+        actionAlt "buttonArray:OnRButtonPressed(9)"
+        bam QUICKSLT
+        frame 3
+    }
+    button
+    {
+        area 742 6 52 52
+        actionBar 10
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 10 )"
+        tooltip lua "actionBarTooltip[10]"
+        action "buttonArray:OnLButtonPressed(10)"
+        actionAlt "buttonArray:OnRButtonPressed(10)"
+        bam QUICKSLT
+        frame 4
+    }
+    button
+    {
+        area 798 6 52 52
+        actionBar 11
+        enabled "joapMixPage() and buttonArray:GetButtonEnabled( 11 )"
+        tooltip lua "actionBarTooltip[11]"
+        action "buttonArray:OnLButtonPressed(11)"
+        actionAlt "buttonArray:OnRButtonPressed(11)"
+        bam QUICKSLT
+        frame 5
+    }
+~
+
+    REPLACE_TEXTUALLY ~\(actionBarTooltip = {}\)~ ~\1
+-- JackOfAllPlanes
+function joapThiefPage()
+    return lastShownContextMenu == 4
+end
+joapMix = false
+joapWantMix = false
+joapSeen = nil
+function joapMixPage()
+    return lastShownContextMenu == 106 and joapMix == true
+end
+function joapPlainPage()
+    return not joapThiefPage() and not joapMixPage()
+end
+function joapThiefTip(slot)
+    if slot == 3 then return '%joap_name3%' end
+    if slot == 4 then return '%joap_name4%' end
+    return '%joap_name5%'
+end
+-- 合在一起显示时，按钮组停在特殊能力上；按盗贼技能时临时切过去按，再切回来
+function joapThiefPress(slot)
+    game:GetButtonArray():SetState(4)
+    buttonArray:OnLButtonPressed(slot)
+    if Infinity_IsMenuOnStack('WORLD_CONTEXT_BAR') and joapMixPage() then
+        game:GetButtonArray():SetState(106)
+    end
+end
+joapState = { time = -100000, name = nil, fmt = nil }
+-- 职业文字里有没有这个名称
+function joapHas(text, ref)
+    if ref < 0 then return false end
+    local name = Infinity_FetchString(ref)
+    if not name or name == '' then return false end
+    return string.find(string.lower(text), string.lower(name), 1, true) and true or false
+end
+-- 当前角色（选中多人时是第一位）是不是战士/法师/盗贼
+function joapRefresh(force)
+    local now = Infinity_GetClockTicks()
+    local name = nil
+    if Infinity_GetSelectedCharacterName then name = Infinity_GetSelectedCharacterName() end
+    local age = now - joapState.time
+    if not force and name == joapState.name and age >= 0 and age < 500 then return joapState.fmt end
+    joapState.time = now
+    joapState.name = name
+    joapState.fmt = nil
+    if not Infinity_UpdateLuaStats then return nil end
+    Infinity_UpdateLuaStats()
+    local char = id and characters and characters[id]
+    if not char or not char.class then return nil end
+    -- 只看职业，不看是不是无名氏
+    joapState.fmt = joapHas(char.class, %joap_lower%) or joapHas(char.class, %joap_mixed%)
+        or (joapHas(char.class, %joap_f%) and joapHas(char.class, %joap_m%) and joapHas(char.class, %joap_t%))
+    return joapState.fmt
+end
+-- 当前选中的是谁
+function joapWho(force)
+    if Infinity_GetSelectedCharacterName then return Infinity_GetSelectedCharacterName() end
+    joapRefresh(force)
+    return id
+end
+function joapIsSpecial()
+    return lastShownContextMenu == 4 or lastShownContextMenu == 106
+        or lastShownContextMenu == const.ACTIONBAR_STATE_SPECIAL_ABILITES
+end
+function joapOpen()
+    game:GetButtonArray():SetState(106)
+    if game:GetButtonArray():GetNumberOccupiedSlots() > 0 then
+        joapWantMix = true
+        showContextMenu(106)
+    else
+        showContextMenu(4)
+    end
+end
+-- 特殊能力栏开着时换角色：直接换成新角色的特殊能力，没有就关掉
+function joapWatch()
+    local now = Infinity_GetClockTicks()
+    local who = joapWho()
+    local open = Infinity_IsMenuOnStack('WORLD_CONTEXT_BAR')
+    local special = open and joapIsSpecial()
+    local recent = joapSeen and now >= joapSeen and now - joapSeen < 600
+    if not (who == joapOwner) and (special or (recent and not open)) then
+        local own = lastShownContextMenu == 4 or lastShownContextMenu == 106
+        joapOwner = who
+        joapSeen = nil
+        if who and not (who == '') and not (joapRefresh(true) == false) then
+            if open then Infinity_PopMenu('WORLD_CONTEXT_BAR') end
+            joapOpen()
+        elseif own and open then
+            Infinity_PopMenu('WORLD_CONTEXT_BAR')
+            if pst:SpecialAbilitiesContextClickable() then
+                showContextMenu(const.ACTIONBAR_STATE_SPECIAL_ABILITES)
+            end
+        end
+        return
+    end
+    if special then joapSeen = now elseif open then joapSeen = nil end
+end
+function joapSpecialClickable()
+    joapWatch()
+    if pst:SpecialAbilitiesContextClickable() then return true end
+    return not (joapRefresh(false) == false)
+end
+function joapSpecialClick()
+    actionbarResetState()
+    joapSeen = nil
+    if joapRefresh(true) == false then
+        if pst:SpecialAbilitiesContextClickable() then
+            showContextMenu(const.ACTIONBAR_STATE_SPECIAL_ABILITES)
+        end
+        return
+    end
+    if Infinity_IsMenuOnStack('WORLD_CONTEXT_BAR') then
+        local same = joapThiefPage() or joapMixPage()
+        Infinity_PopMenu('WORLD_CONTEXT_BAR')
+        if same then return end
+    end
+    joapOpen()
+end~
+
 
 // remove dual-class flags 
 // set base fighter level to 1 
